@@ -1,0 +1,33 @@
+name: Verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-tests:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the PR head
+        shell: bash
+        env:
+          WRANGLE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          WRANGLE_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$WRANGLE_PR_HEAD"
+          command -v zstd
+          fixture_home="$(mktemp -d)"
+          trap 'rmdir "$fixture_home"' EXIT
+          env -i HOME="$fixture_home" PATH="/usr/bin:/bin" python3 -m unittest discover -s skills/wrangle/scripts -p 'test_*.py'
+          bash -n sync.sh
+          git diff --check "$WRANGLE_PR_BASE" HEAD
