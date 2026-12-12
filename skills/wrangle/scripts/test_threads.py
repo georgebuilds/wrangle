@@ -143,6 +143,20 @@ class FixtureStores(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn('ambiguous', json.loads(output)['error'])
 
+    def test_exact_codex_lookup_survives_an_unreadable_unrelated_rollout(self):
+        root = self.home / '.codex'
+        (root / 'state_5.sqlite').unlink()
+        archived = root / 'archived_sessions' / 'unreadable.jsonl.zst'
+        archived.parent.mkdir()
+        archived.write_bytes(b'unreadable fixture')
+        with patch.object(t, 'zstd', None), patch.object(t.shutil, 'which', return_value=None):
+            code, output = self.run_cli('show', 'codex', 'codex-1', '--inline')
+            self.assertEqual(code, 0, output)
+            self.assertIn('plan the controller refactor', output)
+            code, output = self.run_cli('resume', 'codex', 'missing')
+            self.assertEqual(code, 1)
+            self.assertIn(str(archived), json.loads(output)['error'])
+
     def test_sqlite_store_path_accepts_uri_reserved_characters(self):
         path = self.home / 'store ? # %25.db'
         with contextlib.closing(sqlite3.connect(path)) as db:

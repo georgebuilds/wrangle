@@ -213,20 +213,28 @@ def codex_threads(include_subagents: bool):
                     sort_ms=row["recency_at_ms"] or row["updated_at_ms"] or 0,
                 )
             return
+    read_error = None
     for directory, archived in (("sessions", False), ("archived_sessions", True)):
         for path in (codex_root() / directory).glob("**/*.jsonl*"):
             if not (path.name.endswith(".jsonl") or path.name.endswith(".jsonl.zst")):
                 continue
             if path.suffix == ".zst" and path.with_suffix("").exists():
                 continue
-            with closing(jsonl(path)) as records:
-                meta = next((r for r in records if r.get("type") == "session_meta"), None)
+            try:
+                with closing(jsonl(path)) as records:
+                    meta = next((r for r in records if r.get("type") == "session_meta"), None)
+            except ThreadReadError as exc:
+                if read_error is None:
+                    read_error = exc
+                continue
             if not meta:
                 continue
             payload = meta.get("payload", {})
             ms = path.stat().st_mtime * 1000
             yield thread("codex", payload.get("id") or Path(path.name.removesuffix(".zst")).stem, cwd=payload.get("cwd"),
                          started=payload.get("timestamp"), updated=iso(ms), path=str(path), sort_ms=ms, archived=archived)
+    if read_error is not None:
+        raise read_error
 
 
 def codex_messages(path: Path):
@@ -568,12 +576,19 @@ def messages_for(row: dict, include_subagents: bool = False):
 
 
 def find(harness: str, id: str) -> dict | None:
-    matches = [row for row in SOURCES[harness](True) if row["id"].startswith(id)]
+    matches = []
+    scan_error = None
+    try:
+        matches.extend(row for row in SOURCES[harness](True) if row["id"].startswith(id))
+    except ThreadReadError as exc:
+        scan_error = exc
     exact = [row for row in matches if row["id"] == id]
     if len(exact) > 1:
         raise ThreadReadError(f"ambiguous {harness} thread id {id!r}; multiple history entries use this id")
     if exact:
         return exact[0]
+    if scan_error is not None:
+        raise scan_error
     if len(matches) > 1:
         raise ThreadReadError(f"ambiguous {harness} thread prefix {id!r}; supply the full id")
     return matches[0] if matches else None
