@@ -119,8 +119,9 @@ notice ever comes, and the run can finish long before you look.
 </claude-code-only>
 <other-harnesses>
 Use your harness's tracked background job when it has one. Otherwise start the run detached
-with `--result-file` and poll that file in a bounded loop that stops a minute after the run's
-`--timeout`, rather than assuming it is still going.
+with `--result-file` in a fresh run-specific scratch directory. Poll that path until the
+result appears or until one minute after the run's `--timeout`. A previous run's result
+can remain visible at a reused path while the new run is still in progress.
 </other-harnesses>
 
 **A result that came back is not a run that worked.** Count an answer only when `ok` is true and

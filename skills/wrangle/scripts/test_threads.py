@@ -127,6 +127,15 @@ class FixtureStores(unittest.TestCase):
         self.assertTrue(t.cwd_matches({'cwd': str(nested)}, self.repo))
         self.assertTrue(t.cwd_matches({'cwd': str(self.repo)}, self.repo))
 
+    def test_distinct_saved_chats_with_the_same_id_are_ambiguous(self):
+        source = next((self.home / '.gemini' / 'tmp').rglob('session-*.json'))
+        duplicate = source.with_name('session-other.json')
+        duplicate.write_bytes(source.read_bytes())
+        for thread_id in ('saved-1', 'saved-'):
+            code, output = self.run_cli('resume', 'agy', thread_id)
+            self.assertEqual(code, 1)
+            self.assertIn('ambiguous', json.loads(output)['error'])
+
     def test_sqlite_store_path_accepts_uri_reserved_characters(self):
         path = self.home / 'store ? # %25.db'
         with contextlib.closing(sqlite3.connect(path)) as db:

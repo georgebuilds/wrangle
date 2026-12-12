@@ -568,15 +568,15 @@ def messages_for(row: dict, include_subagents: bool = False):
 
 
 def find(harness: str, id: str) -> dict | None:
-    matches = {}
-    for row in SOURCES[harness](True):
-        if row["id"] == id:
-            return row
-        if row["id"].startswith(id):
-            matches.setdefault(row["id"], row)
+    matches = [row for row in SOURCES[harness](True) if row["id"].startswith(id)]
+    exact = [row for row in matches if row["id"] == id]
+    if len(exact) > 1:
+        raise ThreadReadError(f"ambiguous {harness} thread id {id!r}; multiple history entries use this id")
+    if exact:
+        return exact[0]
     if len(matches) > 1:
         raise ThreadReadError(f"ambiguous {harness} thread prefix {id!r}; supply the full id")
-    return next(iter(matches.values()), None)
+    return matches[0] if matches else None
 
 
 def public(row: dict) -> dict:
