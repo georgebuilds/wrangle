@@ -111,6 +111,90 @@ class FixtureStores(unittest.TestCase):
             code = t.main(list(argv))
         return code, output.getvalue()
 
+    def test_prefix_requires_a_unique_thread_and_prefers_exact_ids(self):
+        for command in ('show', 'resume'):
+            code, output = self.run_cli(command, 'codex', 'codex-')
+            self.assertEqual(code, 1)
+            self.assertIn('ambiguous', json.loads(output)['error'])
+        with patch.dict(t.SOURCES, {'codex': lambda _: iter([
+            t.thread('codex', 'codex-10'), t.thread('codex', 'codex-1'),
+        ])}):
+            self.assertEqual(t.find('codex', 'codex-1')['id'], 'codex-1')
+
+    def test_cwd_filter_only_includes_equal_or_child_paths(self):
+        nested = self.repo / 'subdir'
+        nested.mkdir()
+        alias = self.home / 'alias'
+        alias.symlink_to(nested, target_is_directory=True)
+        with contextlib.closing(sqlite3.connect(self.home / '.codex' / 'state_5.sqlite')) as db:
+            db.execute('UPDATE threads SET cwd = ? WHERE id = ?', (str(nested), 'codex-2'))
+            db.commit()
+        for cwd, expected in ((alias, {'codex-2'}), (self.repo, {'codex-1', 'codex-2'})):
+            code, output = self.run_cli('list', '--harness', 'codex', '--cwd', str(cwd))
+            self.assertEqual(code, 0)
+            self.assertEqual({row['id'] for row in json.loads(output)}, expected)
+
+    def test_distinct_saved_chats_with_the_same_id_are_ambiguous(self):
+        source = next((self.home / '.gemini' / 'tmp').rglob('session-*.json'))
+        duplicate = source.with_name('session-other.json')
+        duplicate.write_bytes(source.read_bytes())
+        for thread_id in ('saved-1', 'saved-'):
+            code, output = self.run_cli('resume', 'agy', thread_id)
+            self.assertEqual(code, 1)
+            self.assertIn('ambiguous', json.loads(output)['error'])
+
+    def test_exact_codex_lookup_survives_an_unreadable_unrelated_rollout(self):
+        root = self.home / '.codex'
+        (root / 'state_5.sqlite').unlink()
+        archived = root / 'archived_sessions' / 'unreadable.jsonl.zst'
+        archived.parent.mkdir()
+        archived.write_bytes(b'unreadable fixture')
+        with patch.object(t, 'zstd', None), patch.object(t.shutil, 'which', return_value=None):
+            code, output = self.run_cli('show', 'codex', 'codex-1', '--inline')
+            self.assertEqual(code, 0, output)
+            self.assertIn('plan the controller refactor', output)
+            code, output = self.run_cli('resume', 'codex', 'missing')
+            self.assertEqual(code, 1)
+            self.assertIn(str(archived), json.loads(output)['error'])
+
+    def test_sqlite_store_path_accepts_uri_reserved_characters(self):
+        path = self.home / 'store ? # %25.db'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('CREATE TABLE fixture (id INTEGER)')
+        with contextlib.closing(t.read_only(path)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM fixture').fetchone()[0], 0)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute('INSERT INTO fixture VALUES (1)')
+
+    def test_saved_chat_resume_preserves_its_interactive_instructions(self):
+        code, output = self.run_cli('resume', 'agy', 'saved-1')
+        self.assertEqual(code, 0)
+        resume = json.loads(output)['resume']
+        self.assertIn('/chat resume', resume['interactive'])
+        self.assertIsNone(resume['headless'])
+        self.assertIsNone(resume['wrangle'])
+
+    def test_agy_local_workspace_file_uri_is_decoded(self):
+        workspace = self.home / 'project with spaces # and %'
+        workspace.mkdir()
+        path = self.home / '.gemini' / 'antigravity-cli' / 'conversation_summaries.db'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?',
+                       (json.dumps([workspace.as_uri()]), 'agy-1'))
+            db.commit()
+        code, output = self.run_cli('list', '--harness', 'agy', '--cwd', str(workspace))
+        self.assertEqual(code, 0)
+        self.assertEqual([row['id'] for row in json.loads(output)], ['agy-1'])
+
+    def test_agy_search_reads_prompt_logs_once_without_exposing_snapshot(self):
+        with patch.object(t, 'agy_prompts', wraps=t.agy_prompts) as prompts:
+            code, output = self.run_cli('search', 'for me', '--harness', 'agy', '--any-cwd', '--include-subagents')
+        self.assertEqual(code, 0)
+        prompts.assert_called_once()
+        hits = json.loads(output)
+        self.assertEqual([row['id'] for row in hits], ['agy-1'])
+        self.assertNotIn('_prompts', hits[0])
+
     def compress_codex(self, *, indexed=False, extra=b''):
         rollout = next((self.home / '.codex' / 'sessions').rglob('*.jsonl'))
         data = rollout.read_bytes() + extra

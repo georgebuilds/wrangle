@@ -246,11 +246,18 @@ def parser():
 def record(args, payload):
     """Print the result envelope and, when asked, keep a copy on disk."""
     rendered = json.dumps(payload)
-    print(rendered)
     if args.result_file:
         target = args.result_file.expanduser()
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(rendered + "\n", encoding="utf-8")
+        fd, name = tempfile.mkstemp(prefix=".wrangle-result-", dir=target.parent)
+        staged = Path(name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(rendered + "\n")
+            staged.replace(target)
+        finally:
+            staged.unlink(missing_ok=True)
+    print(rendered)
 
 
 def main(argv=None):
@@ -288,17 +295,21 @@ def main(argv=None):
             if args.transcript_file:
                 result['transcript_file'] = str(args.transcript_file.expanduser().resolve())
             store_large_answer(result, inline=args.inline, output_dir=args.output_dir)
-            record(args, result)
-            return 0 if result["ok"] else 1
+            code = 0 if result["ok"] else 1
     except (Failure, OSError, UnicodeError) as exc:
         code = exc.code if isinstance(exc, Failure) else 2
         result = {"ok": False, "harness": args.harness, "error": str(exc), "exit_code": code}
         if args.transcript_file and not isinstance(exc, FileExistsError) and args.transcript_file.expanduser().is_file():
             result['transcript_file'] = str(args.transcript_file.expanduser().resolve())
-        record(args, result)
-        return code
     except KeyboardInterrupt:
         return 130
+    try:
+        record(args, result)
+    except OSError as exc:
+        result.update(ok=False, error=f"Cannot write result file: {exc}", exit_code=2)
+        print(json.dumps(result))
+        return 2
+    return code
 
 
 if __name__ == "__main__":
