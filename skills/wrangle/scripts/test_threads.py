@@ -123,9 +123,16 @@ class FixtureStores(unittest.TestCase):
 
     def test_cwd_filter_only_includes_equal_or_child_paths(self):
         nested = self.repo / 'subdir'
-        self.assertFalse(t.cwd_matches({'cwd': str(self.repo)}, nested))
-        self.assertTrue(t.cwd_matches({'cwd': str(nested)}, self.repo))
-        self.assertTrue(t.cwd_matches({'cwd': str(self.repo)}, self.repo))
+        nested.mkdir()
+        alias = self.home / 'alias'
+        alias.symlink_to(nested, target_is_directory=True)
+        with contextlib.closing(sqlite3.connect(self.home / '.codex' / 'state_5.sqlite')) as db:
+            db.execute('UPDATE threads SET cwd = ? WHERE id = ?', (str(nested), 'codex-2'))
+            db.commit()
+        for cwd, expected in ((alias, {'codex-2'}), (self.repo, {'codex-1', 'codex-2'})):
+            code, output = self.run_cli('list', '--harness', 'codex', '--cwd', str(cwd))
+            self.assertEqual(code, 0)
+            self.assertEqual({row['id'] for row in json.loads(output)}, expected)
 
     def test_distinct_saved_chats_with_the_same_id_are_ambiguous(self):
         source = next((self.home / '.gemini' / 'tmp').rglob('session-*.json'))
