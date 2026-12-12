@@ -279,6 +279,29 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(w.main(['agy', '--prompt', 'question', '--transcript-file', str(existing)]), 2)
         self.assertNotIn('transcript_file', json.loads(output.getvalue()))
 
+    def test_result_file_is_atomically_replaced_with_private_json(self):
+        target = self.root / 'result.json'
+        target.write_text('{"previous": true}')
+        target.chmod(0o644)
+        with target.open() as previous, contextlib.redirect_stdout(io.StringIO()):
+            w.record(w.parser().parse_args(['agy', '--result-file', str(target)]), {'ok': True})
+            self.assertEqual(json.load(previous), {'previous': True})
+        self.assertEqual(json.loads(target.read_text()), {'ok': True})
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+
+    def test_result_file_failure_returns_one_json_error(self):
+        target = self.root / 'existing-directory'
+        target.mkdir()
+        output = io.StringIO()
+        success = (0, '{"status": "SUCCESS", "response": "answer"}', '')
+        with patch.object(w, 'launch', return_value=success), contextlib.redirect_stdout(output):
+            code = w.main(['agy', '--prompt', 'question', '--result-file', str(target)])
+        self.assertEqual(code, 2)
+        result = json.loads(output.getvalue())
+        self.assertFalse(result['ok'])
+        self.assertIn('existing-directory', result['error'])
+        self.assertEqual(list(self.root.iterdir()), [target])
+
     def test_transcript_dry_run_writes_nothing_and_result_path_is_distinct(self):
         transcript = self.root / 'dry.log'
         with contextlib.redirect_stdout(io.StringIO()):

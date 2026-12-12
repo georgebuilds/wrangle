@@ -111,6 +111,60 @@ class FixtureStores(unittest.TestCase):
             code = t.main(list(argv))
         return code, output.getvalue()
 
+    def test_prefix_requires_a_unique_thread_and_prefers_exact_ids(self):
+        for command in ('show', 'resume'):
+            code, output = self.run_cli(command, 'codex', 'codex-')
+            self.assertEqual(code, 1)
+            self.assertIn('ambiguous', json.loads(output)['error'])
+        with patch.dict(t.SOURCES, {'codex': lambda _: iter([
+            t.thread('codex', 'codex-10'), t.thread('codex', 'codex-1'),
+        ])}):
+            self.assertEqual(t.find('codex', 'codex-1')['id'], 'codex-1')
+
+    def test_cwd_filter_only_includes_equal_or_child_paths(self):
+        nested = self.repo / 'subdir'
+        self.assertFalse(t.cwd_matches({'cwd': str(self.repo)}, nested))
+        self.assertTrue(t.cwd_matches({'cwd': str(nested)}, self.repo))
+        self.assertTrue(t.cwd_matches({'cwd': str(self.repo)}, self.repo))
+
+    def test_sqlite_store_path_accepts_uri_reserved_characters(self):
+        path = self.home / 'store ? # %25.db'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('CREATE TABLE fixture (id INTEGER)')
+        with contextlib.closing(t.read_only(path)) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM fixture').fetchone()[0], 0)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute('INSERT INTO fixture VALUES (1)')
+
+    def test_saved_chat_resume_preserves_its_interactive_instructions(self):
+        code, output = self.run_cli('resume', 'agy', 'saved-1')
+        self.assertEqual(code, 0)
+        resume = json.loads(output)['resume']
+        self.assertIn('/chat resume', resume['interactive'])
+        self.assertIsNone(resume['headless'])
+        self.assertIsNone(resume['wrangle'])
+
+    def test_agy_local_workspace_file_uri_is_decoded(self):
+        workspace = self.home / 'project with spaces # and %'
+        workspace.mkdir()
+        path = self.home / '.gemini' / 'antigravity-cli' / 'conversation_summaries.db'
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?',
+                       (json.dumps([workspace.as_uri()]), 'agy-1'))
+            db.commit()
+        code, output = self.run_cli('list', '--harness', 'agy', '--cwd', str(workspace))
+        self.assertEqual(code, 0)
+        self.assertEqual([row['id'] for row in json.loads(output)], ['agy-1'])
+
+    def test_agy_search_reads_prompt_logs_once_without_exposing_snapshot(self):
+        with patch.object(t, 'agy_prompts', wraps=t.agy_prompts) as prompts:
+            code, output = self.run_cli('search', 'for me', '--harness', 'agy', '--any-cwd', '--include-subagents')
+        self.assertEqual(code, 0)
+        prompts.assert_called_once()
+        hits = json.loads(output)
+        self.assertEqual([row['id'] for row in hits], ['agy-1'])
+        self.assertNotIn('_prompts', hits[0])
+
     def compress_codex(self, *, indexed=False, extra=b''):
         rollout = next((self.home / '.codex' / 'sessions').rglob('*.jsonl'))
         data = rollout.read_bytes() + extra

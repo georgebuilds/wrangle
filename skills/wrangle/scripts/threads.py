@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote, urlsplit
 
 try:
     from compression import zstd
@@ -121,7 +122,7 @@ def jsonl(path: Path):
 
 
 def read_only(path: Path) -> sqlite3.Connection:
-    uri = f"file:{path.as_posix()}?mode=ro"
+    uri = path.absolute().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
     return conn
@@ -333,6 +334,18 @@ def agy_prompts() -> dict[str, list[dict]]:
     return grouped
 
 
+def local_workspace_path(uri: str) -> str | None:
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return None
+    try:
+        parsed = urlsplit(uri)
+    except ValueError:
+        return None
+    if parsed.netloc in ("", "localhost") and parsed.path.startswith("/"):
+        return unquote(parsed.path)
+    return None
+
+
 def agy_threads(include_subagents: bool):
     prompts = agy_prompts()
     for app in ("antigravity-cli", "antigravity"):
@@ -355,7 +368,7 @@ def agy_threads(include_subagents: bool):
                 uris = json.loads(row["workspace_uris"] or "[]")
             except ValueError:
                 uris = []
-            cwd = next((u[len("file://"):] for u in uris if isinstance(u, str) and u.startswith("file://")), None)
+            cwd = next((path for uri in uris if (path := local_workspace_path(uri))), None)
             asked = prompts.get(row["conversation_id"], [])
             updated = row["last_modified_time"] or row["last_user_input_time"]
             try:
@@ -366,7 +379,7 @@ def agy_threads(include_subagents: bool):
                          first_prompt=(asked[0]["text"] if asked else row["preview"] or None), cwd=cwd,
                          updated=updated, turns=len(asked) or None, subagent=subagent,
                          path=str(gemini_root() / app / "conversations" / f"{row['conversation_id']}.db"),
-                         fidelity="prompts", store=app, sort_ms=sort_ms)
+                         fidelity="prompts", store=app, sort_ms=sort_ms, _prompts=asked)
     for path in gemini_root().glob("tmp/*/chats/*.json"):
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
@@ -397,8 +410,7 @@ def agy_messages(row: dict):
             role = "user" if message.get("type") == "user" else "assistant"
             yield dict(role=role, text=text_of(message.get("content")), at=message.get("timestamp"))
         return
-    for prompt in agy_prompts().get(row["id"], []):
-        yield prompt
+    yield from row["_prompts"]
 
 
 # --- opencode -----------------------------------------------------------------
@@ -514,7 +526,7 @@ def cwd_matches(row: dict, wanted: Path | None) -> bool:
         actual = Path(cwd).resolve()
     except OSError:
         actual = Path(cwd)
-    return actual == wanted or wanted in actual.parents or actual in wanted.parents
+    return actual == wanted or wanted in actual.parents
 
 
 def model_matches(row: dict, wanted: str | None) -> bool:
@@ -556,14 +568,19 @@ def messages_for(row: dict, include_subagents: bool = False):
 
 
 def find(harness: str, id: str) -> dict | None:
+    matches = {}
     for row in SOURCES[harness](True):
-        if row["id"] == id or row["id"].startswith(id):
+        if row["id"] == id:
             return row
-    return None
+        if row["id"].startswith(id):
+            matches.setdefault(row["id"], row)
+    if len(matches) > 1:
+        raise ThreadReadError(f"ambiguous {harness} thread prefix {id!r}; supply the full id")
+    return next(iter(matches.values()), None)
 
 
 def public(row: dict) -> dict:
-    return {k: v for k, v in row.items() if k != "sort_ms"}
+    return {k: v for k, v in row.items() if k not in ("sort_ms", "_prompts")}
 
 
 def render(row: dict, roles: set[str], tail: int | None) -> str:
@@ -687,7 +704,7 @@ def dispatch(args) -> int:
         print(json.dumps(dict(ok=False, error=f"no {args.harness} thread matches {args.id}")))
         return 1
     if args.command == "resume":
-        print(json.dumps(dict(public(row), resume=resume_command(args.harness, row["id"])), ensure_ascii=False))
+        print(json.dumps(public(row), ensure_ascii=False))
         return 0
     roles = {r.strip() for r in args.roles.split(",") if r.strip()}
     emit(render(row, roles, args.tail), args.out, args.inline)
